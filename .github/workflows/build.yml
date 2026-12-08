@@ -1,0 +1,190 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/example/nightclock
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "NightClock"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.nightclock"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.example.nightclock"
+                  minSdk = 30
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="Night Clock"
+                  android:icon="@android:drawable/ic_lock_idle_alarm">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/nightclock/MainActivity.kt <<'EOF'
+          package com.example.nightclock
+
+          import android.app.Activity
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.graphics.Color
+          import android.os.Bundle
+          import android.text.format.DateFormat
+          import android.view.GestureDetector
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.WindowInsets
+          import android.view.WindowInsetsController
+          import android.view.WindowManager
+          import android.widget.FrameLayout
+          import android.widget.TextView
+          import java.util.Date
+          import java.util.Locale
+          import kotlin.random.Random
+
+          class MainActivity : Activity() {
+              private lateinit var root: FrameLayout
+              private lateinit var clock: TextView
+              private lateinit var gestures: GestureDetector
+
+              private val tick = object : BroadcastReceiver() {
+                  override fun onReceive(context: Context, intent: Intent) = update()
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setShowWhenLocked(true)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  window.attributes = window.attributes.apply { screenBrightness = 0.05f }
+
+                  clock = TextView(this).apply {
+                      textSize = 72f
+                      setTextColor(Color.rgb(170, 170, 170))
+                  }
+                  root = FrameLayout(this).apply {
+                      setBackgroundColor(Color.BLACK)
+                      addView(clock, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+                  }
+                  setContentView(root)
+
+                  window.insetsController?.apply {
+                      hide(WindowInsets.Type.systemBars())
+                      systemBarsBehavior =
+                          WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                  }
+
+                  // Double tap closes the clock
+                  gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+                      override fun onDoubleTap(e: MotionEvent): Boolean {
+                          finish()
+                          return true
+                      }
+                  })
+              }
+
+              override fun onTouchEvent(event: MotionEvent): Boolean =
+                  gestures.onTouchEvent(event) || super.onTouchEvent(event)
+
+              override fun onStart() {
+                  super.onStart()
+                  registerReceiver(tick, IntentFilter(Intent.ACTION_TIME_TICK))
+                  update()
+              }
+
+              override fun onStop() {
+                  unregisterReceiver(tick)
+                  super.onStop()
+              }
+
+              // Refresh the time and move it to a new place
+              private fun update() {
+                  val pattern = if (DateFormat.is24HourFormat(this)) "HH:mm" else "h:mm"
+                  clock.text = java.text.SimpleDateFormat(pattern, Locale.US).format(Date())
+                  root.post {
+                      val x = ((root.width - clock.width) / 2).coerceAtLeast(0)
+                      val y = ((root.height - clock.height) / 2).coerceAtLeast(0)
+                      clock.translationX = Random.nextInt(-x, x + 1).toFloat()
+                      clock.translationY = Random.nextInt(-y, y + 1).toFloat()
+                  }
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NightClock-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          
